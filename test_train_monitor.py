@@ -557,6 +557,51 @@ class TestRouteAndRateLimits(unittest.TestCase):
         now[0] = 25.0
         self.assertEqual(trig.update(7), 5)
 
+    def test_parse_railyatri_timetable_and_auto_cache(self) -> None:
+        sample_html = """
+        <html><body>
+        <script id="__NEXT_DATA__" type="application/json">
+        {"props":{"pageProps":{"timeTableData":[{
+          "train_number": "12621",
+          "train_name": "Tamil Nadu Express",
+          "run_days": "MON,TUE,WED,THU,FRI,SAT,SUN",
+          "route": [
+            {"station_code":"MAS","station_name":"MGR CHENNAI CENTRAL","state_name":"Tamil Nadu","stop":true,"sta_min":0,"std_min":1320,"day":1,"d_day":1,"platform_number":4,"distance_from_source":"0.0","lat":"13.0850613","lng":"80.2751563"},
+            {"station_code":"BBQ","station_name":"BASIN BRIDGE JN","state_name":"TAMIL NADU","stop":false,"sta_min":1322,"std_min":1322,"day":1,"d_day":1,"platform_number":0,"distance_from_source":"2.0","lat":"13.102521","lng":"80.271381"},
+            {"station_code":"NDLS","station_name":"NEW DELHI","state_name":"DELHI","stop":true,"sta_min":3270,"std_min":0,"day":3,"d_day":3,"platform_number":3,"distance_from_source":"2188.0","lat":"28.642464","lng":"77.220154"}
+          ]
+        }]}}}
+        </script>
+        </body></html>
+        """
+        route = tm.parse_railyatri_timetable(sample_html, "12621")
+        self.assertIsNotNone(route)
+        assert route is not None
+        self.assertEqual(route["train_number"], "12621")
+        self.assertEqual(route["source"], "MAS")
+        self.assertEqual(route["destination"], "NDLS")
+        self.assertEqual(len(route["run_days"]), 7)
+        # Non-stopping BBQ filtered out
+        self.assertEqual([s["code"] for s in route["stations"]], ["MAS", "NDLS"])
+        self.assertIsNone(route["stations"][0]["sch_arr"])
+        self.assertEqual(route["stations"][0]["sch_dep"], "22:00")
+        self.assertEqual(route["stations"][1]["sch_arr"], "06:30")
+        self.assertIsNone(route["stations"][1]["sch_dep"])
+        self.assertEqual(route["stations"][1]["state"], "Delhi")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "12621.json"
+            tt = tm.fetch_and_cache_route(
+                "12621",
+                out_path=out_path,
+                opener=lambda _req, timeout=20: _FakeResponse(sample_html),
+            )
+            self.assertIsNotNone(tt)
+            self.assertTrue(out_path.exists())
+            assert tt is not None
+            self.assertEqual(len(tt.stations), 2)
+            self.assertEqual(tt.stations[0].platform, "4")
+
 
 if __name__ == "__main__":
     unittest.main()

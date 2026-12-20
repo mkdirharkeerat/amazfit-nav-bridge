@@ -1769,7 +1769,168 @@ def run_simulation(config: dict[str, Any]) -> int:
     return 0
 
 
-def load_timetable_for_config(config: dict[str, Any]) -> RouteTimetable | None:
+def _format_minutes_hhmm(raw_mins: Any) -> str | None:
+    if not isinstance(raw_mins, (int, float)) or raw_mins <= 0:
+        return None
+    total = int(raw_mins) % 1440
+    h, m = divmod(total, 60)
+    return f"{h:02d}:{m:02d}"
+
+
+def _parse_run_days_csv(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    days: list[str] = []
+    valid = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+    for part in re.split(r"[,;\s/]+", str(raw)):
+        key = part.strip()[:3].title()
+        if key in valid and key not in days:
+            days.append(key)
+    return days
+
+
+def _title_case_name(raw: Any) -> str:
+    text = clean_whitespace(str(raw or "").replace("~", ""))
+    return text.title() if text.isupper() else text
+
+
+def parse_railyatri_timetable(html: str, train_number: str) -> dict[str, Any] | None:
+    """Build a cached route dict (stops, coords, states, schedule, run_days) from RailYatri HTML."""
+    if not html:
+        return None
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
+        return None
+    try:
+        payload = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return None
+    pp = payload.get("props", {}).get("pageProps") or {}
+    tt_list = pp.get("timeTableData")
+    lts = pp.get("ltsData") if isinstance(pp.get("ltsData"), dict) else {}
+    if not isinstance(tt_list, list) or not tt_list or not isinstance(tt_list[0], dict):
+        return None
+
+    tt0 = tt_list[0]
+    raw_route = tt0.get("route")
+    if not isinstance(raw_route, list) or not raw_route:
+        return None
+
+    stations: list[dict[str, Any]] = []
+    total_rows = len(raw_route)
+    for idx, item in enumerate(raw_route):
+        if not isinstance(item, dict):
+            continue
+        is_endpoint = idx == 0 or idx == total_rows - 1
+        if not is_endpoint and item.get("stop") is not True:
+            continue
+        code = str(item.get("station_code") or "").strip().upper()
+        name = _title_case_name(item.get("station_name"))
+        if not code or not name:
+            continue
+        state_raw = _title_case_name(item.get("state_name")) or None
+        pf_raw = item.get("platform_number")
+        pf = str(int(pf_raw)) if isinstance(pf_raw, (int, float)) and int(pf_raw) > 0 else (
+            str(pf_raw).strip() if isinstance(pf_raw, str) and pf_raw.strip() not in {"", "0"} else None
+        )
+        try:
+            lat = round(float(item["lat"]), 6) if item.get("lat") not in (None, "", 0, "0") else None
+            lon = round(float(item["lng"]), 6) if item.get("lng") not in (None, "", 0, "0") else None
+        except (TypeError, ValueError):
+            lat, lon = None, None
+        try:
+            dist_km = int(round(float(item.get("distance_from_source") or 0)))
+        except (TypeError, ValueError):
+            dist_km = 0
+        arr_day = int(item.get("day") or item.get("d_day") or 1)
+        dep_day = int(item.get("d_day") or arr_day)
+        sch_arr = None if idx == 0 else _format_minutes_hhmm(item.get("sta_min"))
+        sch_dep = None if idx == total_rows - 1 else _format_minutes_hhmm(item.get("std_min"))
+        stations.append(
+            {
+                "seq": len(stations) + 1,
+                "code": code,
+                "name": name,
+                "distance_km": dist_km,
+                "platform": pf,
+                "sch_arr": sch_arr,
+                "sch_arr_day": arr_day,
+                "sch_dep": sch_dep,
+                "sch_dep_day": dep_day,
+                "lat": lat,
+                "lon": lon,
+                "state": state_raw,
+            }
+        )
+
+    if not stations:
+        return None
+
+    train_name = _title_case_name(tt0.get("train_name") or lts.get("train_name") or f"Train {train_number}")
+    run_days = _parse_run_days_csv(tt0.get("run_days") or lts.get("run_days"))
+    return {
+        "train_number": str(tt0.get("train_number") or train_number).strip(),
+        "train_name": train_name,
+        "source": stations[0]["code"],
+        "destination": stations[-1]["code"],
+        "run_days": run_days,
+        "stations": stations,
+    }
+
+
+def fetch_and_cache_route(
+    train_number: str,
+    out_path: Path | None = None,
+    timeout: float = 20.0,
+    opener: Callable[..., Any] = urllib.request.urlopen,
+) -> RouteTimetable | None:
+    """Fetch any Indian Railways train route once from RailYatri and cache it as JSON."""
+    clean_no = re.sub(r"\D+", "", str(train_number))
+    if not clean_no:
+        return None
+    target = out_path or (ROUTES_DIR / f"{clean_no}.json")
+    url = f"https://www.railyatri.in/live-train-status/{urllib.parse.quote(clean_no)}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "AmazfitTrainMonitor/1.0 (personal Termux tool)",
+            "Accept": "text/html",
+            "Accept-Encoding": "gzip",
+        },
+    )
+    try:
+        with opener(req, timeout=timeout) as resp:
+            raw_bytes = resp.read()
+            if (
+                str(resp.headers.get("Content-Encoding", "")).lower() == "gzip"
+                or raw_bytes[:2] == b"\x1f\x8b"
+            ):
+                raw_bytes = gzip.decompress(raw_bytes)
+            html = raw_bytes.decode("utf-8", "ignore")
+    except Exception as exc:
+        print(f"[WARN] Could not auto-fetch route {clean_no}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+
+    if any(marker in html.lower() for marker in ANTI_BOT_MARKERS):
+        print(f"[WARN] Anti-bot challenge while fetching route {clean_no}; skipping auto-cache.", file=sys.stderr)
+        return None
+
+    route_data = parse_railyatri_timetable(html, clean_no)
+    if route_data is None:
+        print(f"[WARN] No timetable data found for train {clean_no}.", file=sys.stderr)
+        return None
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(route_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    states = len({s["state"] for s in route_data["stations"] if s.get("state")})
+    print(
+        f"Cached route {route_data['train_number']} ({route_data['train_name']}): "
+        f"{len(route_data['stations'])} stops across {states} states -> {target}"
+    )
+    return RouteTimetable.from_file(target)
+
+
+def load_timetable_for_config(config: dict[str, Any], auto_fetch: bool = True) -> RouteTimetable | None:
     raw_path = str(config.get("route_file") or "").strip()
     if raw_path:
         path = (
@@ -1781,8 +1942,14 @@ def load_timetable_for_config(config: dict[str, Any]) -> RouteTimetable | None:
         if tt is not None:
             return tt
     train_no = str(config.get("train_number") or "").strip()
-    if train_no:
-        return RouteTimetable.from_file(ROUTES_DIR / f"{train_no}.json")
+    if not train_no:
+        return None
+    default_path = ROUTES_DIR / f"{train_no}.json"
+    tt = RouteTimetable.from_file(default_path)
+    if tt is not None:
+        return tt
+    if auto_fetch and config.get("enable_live_status", True):
+        return fetch_and_cache_route(train_no, out_path=default_path)
     return None
 
 
@@ -2188,7 +2355,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Monitor train stations, extended stoppages, and delays on an Amazfit watch."
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="Path to train_config.json")
-    parser.add_argument("--train", help="Override train number (e.g. 22646)")
+    parser.add_argument("--train", help="Train number to monitor (e.g. 12621, 22646); auto-caches route if missing")
+    parser.add_argument("--fetch-route", metavar="TRAIN", help="Download and cache a train's full route JSON and exit")
     parser.add_argument("--no-live", action="store_true", help="Disable live web polling (GPS + timetable + notifications only)")
     parser.add_argument("--persistent", action="store_true", help="Show a silent persistent notification with live train speed")
     parser.add_argument("--no-volume-trigger", action="store_true", help="Disable double Vol+ watch trigger")
@@ -2210,9 +2378,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
+    if args.fetch_route:
+        tt = fetch_and_cache_route(args.fetch_route)
+        return 0 if tt is not None else 1
     if args.train:
-        config["train_number"] = str(args.train).strip()
+        config["train_number"] = re.sub(r"\D+", "", str(args.train))
         config["route_file"] = f"routes/{config['train_number']}.json"
+        # Use separate state/timetable files per train so switching trains never mixes old data
+        config["rate_state_file"] = f"live_rate_state_{config['train_number']}.json"
+        config["delayed_timetable_file"] = f"delayed_timetable_{config['train_number']}.json"
     if args.no_live:
         config["enable_live_status"] = False
     if args.persistent:

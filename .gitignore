@@ -3,8 +3,8 @@ __pycache__/
 *.py[cod]
 
 # Live runtime state & trip data (personal / frequently updated)
-live_rate_state.json
-delayed_timetable.json
+live_rate_state*.json
+delayed_timetable*.json
 
 # OS / editor artifacts
 .DS_Store

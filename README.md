@@ -56,13 +56,15 @@ Edit [`config.json`](config.json):
 - `include_eta`: appends ETA/remaining distance line to the alert body.
 - `use_wake_lock`: holds a Termux wake lock while running.
 
-## Train Monitor (Train **22646** + Offline Timetable + GPS + Rate-Limited Live Status)
+## Train Monitor (Any Indian Railways Train + Auto-Cached Route + Location + Live Status)
 
-[`train_monitor.py`](train_monitor.py) combines **three** sources so you get reliable alerts even with weak signal or hidden notifications:
-1. **Cached route timetable ([`routes/22646.json`](routes/22646.json))** — all **49 stops** of **22646 Ahilyanagari Express** (`TVCN → INDB`) with GPS coordinates, platforms, and scheduled timings.
-2. **GPS / network location (every 30s, offline):**
-   - **Every station reached** within `700m`: `STATION | <Name>` (with state, platform & delay)
-   - **State border crossing:** `STATE | Telangana` (`Andhra Pradesh -> Telangana | Khammam (KMT)`)
+[`train_monitor.py`](train_monitor.py) works for **any 5-digit Indian Railways train number** — pass `--train <NUMBER>` (e.g. `./start_train.sh --train 12621`) and it automatically fetches & caches that train's full route (`routes/<NUMBER>.json` with stops, GPS coordinates, states, scheduled times, platforms, and run days) in one request. [`routes/22646.json`](routes/22646.json) is included as a pre-cached example.
+
+It combines **three** sources:
+1. **Cached route timetable (`routes/<TRAIN>.json`)** — auto-fetched on first run for any train number (or pre-cached with `--fetch-route <TRAIN>`).
+2. **Phone location (`termux-location -p network`, every 45s, offline):**
+   - **Every station reached** within `1200m`: `STATION | <Name>` (with state, platform & delay)
+   - **State border crossing:** `STATE | <State>` (`Andhra Pradesh -> Telangana | Khammam (KMT)`)
    - **Periodic checkup (every 15 min):** `STATUS | <Station>` with state, speed, delay, stopped duration, and next stop ETA (auto-resets timer whenever another alert fires; configurable via `periodic_checkup_minutes` or `--checkup-minutes`, and on-demand via `--ping`)
    - **Watch double `Vol +` trigger:** open **Music** on your **GTS 2 mini** and tap **`Vol +` twice** within 6s to immediately pull & send a live status ping (restores original phone volume automatically; disable with `--no-volume-trigger`)
    - **Silent persistent speed notification (opt-in):** pass `--persistent` to pin an `--ongoing --alert-once` notification (`amazfit_train_live`) showing live speed (`km/h`), delay, station, state, and next stop without buzzing your watch (off by default)
@@ -71,37 +73,42 @@ Edit [`config.json`](config.json):
    - Offline delay fallback (`actual − scheduled`) if live status is unavailable.
 3. **Rotating live status & delayed timetable (round-robin across `confirmtkt` + `railyatri`, default every 30s):**
    - Artificial hourly/daily caps and the 90s floor are **disabled** (`"enable_rate_limits": false`, `"live_cache_seconds": 0`), rotating every ~30s (~60s per site). If a server explicitly responds with HTTP `429`/`Retry-After` or an anti-bot page, that provider pauses and traffic rotates cleanly to the other source.
-   - Parses and saves the **full live delayed timetable** (`delayed_timetable.json`) with expected arrival/departure, delay, and platform, and adds a `Next: <Station> <ETA> (+Nm)` line to station alerts.
+   - Parses and saves the **full live delayed timetable** (`delayed_timetable_<TRAIN>.json`) with expected arrival/departure, delay, and platform, and adds a `Next: <Station> <ETA> (+Nm)` line to station alerts.
    - Pings `STATION | <Name>` for **every scheduled route stop** (whether reported via GPS within `1200m`, or as `arrived`/`stopped`/`departed` by live status).
-   - Run `./start_train.sh --timetable` to view the full live delayed timetable in Termux.
+   - Run `./start_train.sh --train <TRAIN> --timetable` to view the full live delayed timetable in Termux.
 
 ### Run Train Monitor
 ```bash
 cd ~/projects/amazfit-nav-bridge
 
-# 1. Offline trip simulation
-./start_train.sh --simulate
+# Monitor ANY train (auto-fetches & caches routes/<NUMBER>.json on first run)
+./start_train.sh --train 12621 --verbose
 
-# 2. Check GPS/network location fix & permission
-./start_train.sh --check-gps
+# Or pre-cache a route before boarding
+./start_train.sh --fetch-route 12621
 
-# 3. Check live status once (respects cache & rate limits)
-./start_train.sh --check-live
+# View live delayed timetable for any train
+./start_train.sh --train 12621 --timetable
 
-# 4. Send a sample station alert to your watch
-./start_train.sh --test
+# Send one live status checkup alert to your watch
+./start_train.sh --train 12621 --ping
 
-# 5. Start live monitoring (Ctrl+C to stop)
-./start_train.sh
+# Run using the default train configured in train_config.json
+./start_train.sh --verbose
 
-# Optional: offline-only mode (GPS + cached timetable, zero HTTP requests)
-./start_train.sh --no-live
+# Optional flags:
+#   --persistent         pin silent ongoing notification with live train speed
+#   --no-volume-trigger  disable double Vol+ watch trigger
+#   --no-live            100% offline mode (location + cached timetable only)
+#   --checkup-minutes N  change periodic checkup gap (0 to disable)
+#   --simulate           run offline trip simulation
+#   --check-gps          test phone location permission & fix
 ```
 
 Settings live in [`train_config.json`](train_config.json):
-- `train_number`: `"22646"`, `route_file`: `"routes/22646.json"`
-- `live_poll_interval_seconds`: `180` (hard floor `90`)
-- `max_live_requests_per_hour`: `20`, `max_live_requests_per_day`: `200`
-- `station_radius_meters`: `600` (works with 200m network accuracy)
-- `extended_stop_minutes`: `5`, `delay_jump_minutes`: `5`, `stop_repeat_minutes`: `10`
-- `alert_on_every_station`: `true`, `alert_on_resume`: `true`, `alert_on_approaching`: `false`
+- `train_number`: default train (e.g. `"22646"`; override anytime with `--train <NUMBER>`)
+- `live_poll_interval_seconds`: `30` (rotating across `live_providers`)
+- `delay_jump_minutes`: `10`, `delay_cooldown_seconds`: `900` (anti-ping-pong)
+- `station_radius_meters`: `1200`, `network_stop_radius_meters`: `450`
+- `extended_stop_minutes`: `5`, `stop_repeat_minutes`: `15`, `periodic_checkup_minutes`: `15`
+- `alert_on_every_station`: `true`, `alert_on_state_change`: `true`, `alert_on_resume`: `true`, `alert_on_approaching`: `false`
