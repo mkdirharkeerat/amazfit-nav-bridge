@@ -1,0 +1,12 @@
+# Python bytecode / cache
+__pycache__/
+*.py[cod]
+
+# Live runtime state & trip data (personal / frequently updated)
+live_rate_state.json
+delayed_timetable.json
+
+# OS / editor artifacts
+.DS_Store
+*.swp
+*.tmp

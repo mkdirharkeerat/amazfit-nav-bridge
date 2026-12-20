@@ -1,0 +1,23 @@
+{
+  "poll_interval_seconds": 1.5,
+  "command_timeout_seconds": 5,
+  "cooldown_seconds": 8,
+  "periodic_update_seconds": 60,
+  "end_grace_polls": 3,
+  "distance_thresholds_meters": [1000, 500, 200, 100, 50, 20],
+  "icon_style": "ascii",
+  "include_eta": true,
+  "repost_for_buzz": true,
+  "combine_title_into_content": true,
+  "notification_id": "amazfit_nav",
+  "notification_priority": "high",
+  "vibrate_phone_pattern": "",
+  "sound_on_phone": false,
+  "use_wake_lock": true,
+  "max_title_length": 40,
+  "max_content_length": 120,
+  "shorten_road_names": true,
+  "packages": [
+    "com.google.android.apps.maps"
+  ]
+}
